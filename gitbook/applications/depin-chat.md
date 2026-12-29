@@ -20,24 +20,31 @@ coverage may lag the wire protocol. Larger groups and MLS / epoch key agreement
 remain a later crypto profile
 ([security limits](../l0/security-limits.md#chat-crypto-profile-roadmap)).
 
-**Whitepaper.** The [CoNET Chat whitepaper](depin-chat-whitepaper.md) (v0.2 discussion draft, 2 November 2026) collects the design goals, threat model, delivery and listen paths, listen health, the Chat daemon and its warm node pools, call signalling (wake receipt, ring window, busy), voice channel v3 with payer-signed channels, push and its Android limits, history and known limitations in one place, with wire formats.
+**Whitepaper.** The [CoNET Chat whitepaper](depin-chat-whitepaper.md) covers messaging, call signalling, V4 calling, v3 relay authorization, privacy and known limitations.
 
-## Protocol status (November 2026)
+## V4 calling is live
+
+CoNET Chat supports one-to-one voice and video calls through V4.
+
+V4 calling is live on Web (PWA) and Android (Google Play); iOS support is currently available in TestFlight (1.5.8) ahead of App Store release.
+
+Both participants need compatible clients. If your client still requests a v2 relay channel, update it before making or answering calls.
+
+<a id="protocol-status-november-2026"></a>
+
+## Protocol status
 
 This page describes three stages. Each statement below says which stage it
 belongs to; a design that is not yet deployed is never described as live.
 
 | Stage | What it covers |
 |---|---|
-| **Live** | Recipient-PGP envelopes with the sender wallet inside; A/B/C mailbox routing; opaque voice chunks with no per-frame metadata; the callee's own mailbox rings the callee (`voice_offer_store` with `push: 1`); in the iOS and Android apps the native Chat SDK holds the wallet and PGP keys, signs for itself, and keeps the mailbox SSE (since chat-sdk-ios 0.1.7 and chat-sdk-android 0.2.5). Since the current releases (CoNET-SI 74c6cfd on every node; chat-sdk-ios v0.1.8, chat-sdk-android v0.2.6, Consumer PWA 0.52.930): a per-listen `streamKey` that seals every mailbox SSE frame; every delivery from the web app wrapped to the recipient mailbox route key; voice channel v3 with payer-signed temporary channels, whose format and payer signatures relays verify (no payment yet). Since 2 November 2026 nodes no longer serve unsealed mailbox listens, the `mining` + `listenKind: "chat"` pool, voice channel v2 listens, v1 voice frames or the call-wake fallback through the caller's own mailbox |
-| **Live, being replaced** | Behaviour of older clients (for example Consumer PWA 0.52.925 and earlier): user-PGP armor posted without a mailbox layer; browser clients posting one message to several entries at once; the public-key lookup `eth_call` carrying the caller's own wallet as `from`; re-registering on a random mailbox or with a new key when a chain read fails. Those clients have no real-time receive and no calls. Route registration is still unsigned until the updated registration API is deployed |
+| **Live** | Recipient-PGP envelopes with the sender wallet inside; A/B/C mailbox routing; opaque voice chunks with no per-frame metadata; the callee's own mailbox rings the callee (`voice_offer_store` with `push: 1`); in the iOS and Android apps the native Chat SDK holds the wallet and PGP keys, signs for itself, and keeps the mailbox SSE (since chat-sdk-ios 0.1.7 and chat-sdk-android 0.2.5). Since the November 2026 releases (CoNET-SI 74c6cfd on every node; chat-sdk-ios v0.1.8, chat-sdk-android v0.2.6, Consumer PWA 0.52.930): a per-listen `streamKey` that seals every mailbox SSE frame; every delivery from the web app wrapped to the recipient mailbox route key; V4 calling with v3 relay authorization (see [platform coverage](#v4-calling-is-live)). Since 2 November 2026 nodes no longer serve unsealed mailbox listens, the `mining` + `listenKind: "chat"` pool, voice channel v2 listens, v1 voice frames or the call-wake fallback through the caller's own mailbox |
+| **Live, being replaced** | Behaviour of older clients (for example Consumer PWA 0.52.925 and earlier): user-PGP armor posted without a mailbox layer; browser clients posting one message to several entries at once; the public-key lookup `eth_call` carrying the caller's own wallet as `from`; re-registering on a random mailbox or with a new key when a chain read fails. Those legacy clients require an update for sealed listens and V4 calls. Route registration is still unsigned until the updated registration API is deployed |
 | **In rollout** (code written and tested; not yet confirmed in released clients) | One entry at a time, with `no_route` as a clear failure; app pages sending only through the native SDK; the public-key lookup without `from`; listen health (listening only after the mailbox's sealed handshake, crypto-host recovery, a fresh listen on reconnect and on resume); background-warmed node pools for entries and relays; the node table from the storage root; the `voice_call_ringing_v1` wake receipt; a 60-second ring window with a native caller timeout; prepared cancel and hang-up; busy signalling (still in development); Missed call for calls that never rang; late-push handling on Android; local caller avatars; ChatDaemon protocol v1 (`hello`); route registration signed by the wallet (takes effect when the updated registration API is deployed), and registering only after a successful chain read shows no record, a different key or no mailbox, keeping the existing mailbox |
-| **Planned** | ChatDaemon phases P2–P4; payment, metering and charging for voice channel v3; [mailbox storage billing](../l0/mailbox-storage-billing.md); presence lookups over `web3://` |
+| **Planned** | ChatDaemon phases P2–P4; voice usage metering and billing; [mailbox storage billing](../l0/mailbox-storage-billing.md); presence lookups over `web3://` |
 
-These privacy changes are not backward compatible. Every node has required
-the new listen and voice formats since 2 November 2026 (operator decision: no
-support for old versions), so the released clients stop receiving in real time
-and cannot call until the new builds reach them.
+Mailbox listens require a sealed stream. Older clients must support the new mailbox format to receive messages in real time.
 The known limitations that remain after the rollout are listed under
 [Known limitations](#known-limitations).
 
@@ -107,10 +114,7 @@ rang shows as Missed call. Details:
 
 The callee-mailbox ring is the only wake path. `voice_offer_store` also
 writes the offer into the callee's live mailbox SSE, so browser callees
-receive it with no other leg. Released clients still have a fallback that
-sends `targetWallet` and `offerArmor` in a `voice_listen` to the caller's own
-mailbox; every node ignores those fields since 2 November 2026, and new
-clients no longer send them.
+receive it with no other leg. The legacy wake fallback through the caller’s own mailbox has been retired.
 
 A caller first learns whether the contact is online, then asks that contact's
 mailbox `wallet_native_wake_query`. The command is encrypted to the contact
@@ -493,13 +497,7 @@ actually receives:
 Signal-style call relaying is commonly discussed in terms of preventing the
 two call endpoints from learning one another's IP addresses. CoNET's stated
 design target additionally separates entry IP observation from mailbox wallet
-state. In the live voice channel v2, the node that holds a voice session
-receives only an opaque channel locator, a write key, and padded ciphertext
-chunks; voice commands carry no wallet and no wallet signature. This property
-is checked against the actual command, push payload, SSE frame, and logs; the
-mere existence of a relay is not evidence for it. Voice channel v3 (in
-rollout) adds one visible field, the paying callee's wallet, to every relay of
-the call; see [Real-time voice calls](#real-time-voice-calls).
+state. See [how V4 calls use relays](#how-v4-calls-use-relays) for the wallet identifiers visible to a relay.
 
 ---
 
@@ -705,7 +703,7 @@ That is how history recovery reconstructs **communication context**, not only me
 - Dual receipts, mailbox ACK after the client has stored the message, and offline flush
 - Encrypted-history append and recover on the Consumer path, with a Worker-local decrypted corpus and full-corpus text search
 - Native Chat daemon in the iOS and Android apps: stored keys, local signing, daemon-owned mailbox SSE
-- One-to-one voice and video calls, rung by the callee's own mailbox (current releases use voice channel v3; nodes no longer accept v2 since 2 November 2026)
+- [One-to-one voice and video calls through V4](#v4-calling-is-live)
 - Published SDKs: `@conet.project/chat-sdk` (TypeScript), [chat-sdk-ios](https://github.com/CoNET-project/chat-sdk-ios), [chat-sdk-android](https://github.com/CoNET-project/chat-sdk-android)
 
 ## Real-time voice calls
@@ -717,24 +715,13 @@ call control and offline delivery; media uses separate temporary voice
 sessions. There is no direct peer socket, WebRTC, or exchange of peer IP
 candidates.
 
-### Voice channel v2 (removed from nodes)
+### How V4 calls use relays
 
-```text
-offer (signed by the caller, encrypted to the callee user PGP):
-  callId, sessionId, session key, codec, entry list, timestamps
-  → voice_offer_store { push: 1 } to the callee mailbox, through a random entry
+Each participant chooses relays for two incoming channels, one for voice and one for video. Each signs its own channel authorizations. The caller and the recipient exchange channel information through the offer and the accept. They keep the payment authorizations local until they open their own relay streams.
 
-each listening side, per direction:
-  voice_listen { sessionId, v: 2, wk } to the node that holds its session
-  (no wallet, no signature) → node answers voice_ready { v: 2 }
-```
+V4 uses version 3 of the relay’s `voice_listen` interface. The relay verifies the temporary wallet’s signature, the authorization signature and its expiry. The relay can see the temporary wallet and the authorizing wallet for the channel it serves. Reusing a wallet may let the relay link channels. Media content stays encrypted.
 
-The session key reached the callee only inside the signed, recipient-PGP
-offer. Since 2 November 2026 every node refuses v2 listens
-(`voice_listen_v3_required`) and no longer forwards voice channel v1 frames
-(per-frame JSON with an outer `seq`).
-
-### Media chunks (v2 and v3)
+### Media chunks
 
 ```text
 each media or control chunk:
@@ -758,55 +745,17 @@ design improves peer-address and identity privacy but does not resist traffic
 analysis. Relay success means only that a chunk entered the peer's SSE queue,
 not that it was played.
 
-### Voice channel v3 (payer-signed temporary channels): live, no payment yet
-
-Today no one pays GB for voice sessions, and the v2 offer's temporary wallet
-field was unused. Every node accepts only v3 voice listens since 2 November
-2026, and the current releases use v3. The format and the payer-signature
-check are live; payment, metering and charging are not implemented:
-
-- **The callee pays for every channel.** A call has four channels (each side
-  receiving voice, each side receiving video), all opened when the call
-  starts. Each channel gets its own temporary wallet, AES key and write key;
-  no key is shared between directions.
-- The v3 offer carries no session key, temporary wallet or relay, and the
-  caller opens no voice stream while dialing. When the callee answers, it
-  creates the four temporary wallets and keys, signs a payer authorization
-  for each, opens its own two channels, and sends the caller's two channels
-  in an accept message through the caller's mailbox (a normal Chat delivery).
-- **Each side chooses its own relay node**, excluding both mailboxes, so the
-  callee cannot pick a relay it colludes with for the caller's channels. The
-  caller tells the callee where its channels are with an AES
-  `voice_channel_ready_v3` notice.
-- The `voice_listen` (`v: 3`) carries the temporary wallet, its signature
-  bound to that relay's key ID, and the payer authorization. The relay refuses
-  it with `voice_temp_auth`, `voice_pay_auth`, `voice_pay_expired`
-  (authorizations last at most 48 hours) or `voice_temp_reused` (one
-  temporary wallet per session), and refuses older listens with
-  `voice_listen_v3_required`. CoNET-SI only verifies these signatures.
-- A payer may split payment across several of its own wallets; the client
-  composes this, and CoNET-SI does not take part.
-- This round builds the authorization architecture only. No usage is charged
-  yet; settlement arrives with the GB settlement module. Voice usage will not be
-  added to the existing per-wallet byte counts, which are meant to issue GB
-  rather than charge it; GB issuance from them is paused.
-- It is not backward compatible: released clients cannot open a voice channel on any node.
-
-Canary device tests passed two-way audio, four-channel setup, independent
-relay choice, all refusal cases, decline, cancel, cold-start answer and a
-network change mid-call. Not yet covered: moving a channel after a relay fails
-during a call. Wire format, results and latency:
-[whitepaper, Section 10](depin-chat-whitepaper.md#10-voice-channel-v3-payer-signed-temporary-channels-live).
-
-Privacy trade-off: a relay that verifies a payer signature learns that the
-payer wallet has a voice channel open, for how long, and how many bytes it
-carries. The relay still does not learn the other party: chunks arrive through
-entries and the authorization carries no call identifier. Splitting payment
-across wallets limits how much one relay can link to a single wallet.
+See [whitepaper, Section 10](depin-chat-whitepaper.md#10-v4-calling-and-v3-relay-authorization) for relay checks and historical canary results.
 
 ## Metering and charges
 
-Nodes count bytes per wallet today and charge nothing. The operator has
+### Usage and billing
+
+Voice usage metering and billing are not live. Opening a channel does not debit the authorizing wallet.
+
+### Other services
+
+For other services, nodes count bytes per wallet today and charge nothing. The operator has
 decided two charging rules that are not deployed: service fees in paid GB,
 collected by the execution node in 0.1 GB steps and passed to earlier hops
 every 12 hours, and offline mailbox storage, prepaid with at least 0.5 GB of
@@ -814,10 +763,11 @@ credit and charged by stored bytes and time until the recipient's ACK. See
 [whitepaper, Section 16](depin-chat-whitepaper.md#16-metering-charging-and-settlement)
 and [Mailbox storage billing](../l0/mailbox-storage-billing.md).
 
-## What remains under development
+## Under development
 
-- Release of the clients for the privacy rollout described under [Protocol status](#protocol-status-november-2026); the node side is on every node since 2 November 2026
-- Release of the voice channel v3 clients with the privacy rollout; bounds and revocation for payer authorizations (open)
+Voice usage metering and billing remain planned. Limits on payer authorizations and how to revoke them are still under review.
+
+- Remaining non-calling privacy updates listed under [Protocol status](#protocol-status)
 - ChatDaemon P2–P4: inbound verification, storage and ACK inside the daemon; sending, presence, offers, nodes and route registration inside the daemon; removal of old paths
 - Broader client coverage beyond the current Beamio surfaces
 - Product UI for Group chat V1 across Consumer / Merchant / POS (wire + SDK
@@ -834,7 +784,7 @@ and [Mailbox storage billing](../l0/mailbox-storage-billing.md).
 |---|---|---|
 | Entry A / C | Connecting IP, encrypted payload, timing, size, outer routing key ID. C sees only padded sealed frames (every node). A sees the recipient's user key ID when a released client posts without the mailbox layer; with new clients only the recipient mailbox's route key ID | Application plaintext, sender wallet inside the encrypted business envelope, recipient private key |
 | Mailbox B | Ciphertext, which of its own users a message is for, listen-pool membership, ACK hashes, opaque voice session/call identifiers; presence queries reveal the querier (known limitation) | Application plaintext, sender wallet, user PGP private key |
-| Voice relay (session node) | Entry IP, channel locator, write key, padded chunk ciphertext and timing; also the temporary wallet and payer wallet of the channels it holds (v3) | Session keys, media plaintext, the other party's wallet |
+| Voice relay (session node) | Entry IP, channel locator, write key, padded chunk ciphertext and timing; also the temporary wallet and authorizing wallet for each V4 receiving channel it serves | Session keys, media plaintext |
 | Push API | Opaque `callId` / `sessionId` and the registered device of the woken user | Caller wallet or tag, keys, audio |
 | CoNET RPC | Addresses whose keys are looked up and the client IP. Live: also the caller's own wallet as `from` (removed in rollout) | Message content |
 | IPFS / fragment store | Encrypted fragments and encrypted index | Readable history without wallet authority |
@@ -855,8 +805,7 @@ claims more:
   outer layer for the entry. A network observer between the phone and the
   entry sees the entry address, sizes, timing and the outer key ID (after the
   rollout, the recipient mailbox's route key ID). This is not being changed now.
-- **Payer visibility** (voice channel v3): the relay learns the
-  payer wallet of each channel it holds.
+- **Wallet visibility.** A relay can link channels that use the same authorizing wallet.
 - **Android push limits.** Deep sleep and force stop drop pushes on the phone
   before the app runs; calls are missed and messages wait in the mailbox until
   the app opens. The app detects restrictions and guides the user, and the
